@@ -17,6 +17,8 @@ const notificationsEl    = document.getElementById('notificationsEnabled');
 const topicKeywordOrgEl         = document.getElementById('topicKeywordOrg');
 const closedChannelsListEl      = document.getElementById('closedChannelsList');
 const blacklistedChannelsListEl = document.getElementById('blacklistedChannelsList');
+const newBlacklistEl            = document.getElementById('newBlacklist');
+const blacklistACEl             = document.getElementById('blacklistAC');
 const saveBtn                   = document.getElementById('saveBtn');
 const saveStatusEl              = document.getElementById('saveStatus');
 
@@ -26,6 +28,7 @@ let keywords = [];
 
 let allChannelSuggestions = [];
 let allTopicSuggestions   = [];
+let allChannelDetails     = [];  // [{id, name, englishName, org}] from lastStreams
 
 let closedChannels      = {};  // { [channelId]: {name, englishName, org} }
 let blacklistedChannels = [];  // [{id, name, englishName, org}]
@@ -72,6 +75,8 @@ let blacklistedChannels = [];  // [{id, name, englishName, org}]
     val => { newTopicEl.value = val; addTopic(); },
     () => addTopic()
   );
+
+  setupBlacklistAC();
 })();
 
 // Close any open per-channel dropdown when clicking outside
@@ -226,13 +231,24 @@ async function loadSuggestions() {
   if (!Array.isArray(lastStreams)) return;
   const chSet    = new Set();
   const topicSet = new Set();
+  const detailMap = new Map();  // id → {id, name, englishName, org}
   for (const s of lastStreams) {
     if (s.channel?.name)         chSet.add(s.channel.name);
     if (s.channel?.english_name) chSet.add(s.channel.english_name);
     if (s.topic_id)              topicSet.add(s.topic_id);
+    if (s.channel?.id && !detailMap.has(s.channel.id)) {
+      detailMap.set(s.channel.id, {
+        id:          s.channel.id,
+        name:        s.channel.name         || '',
+        englishName: s.channel.english_name || '',
+        org:         s.channel.org          || '',
+      });
+    }
   }
   allChannelSuggestions = [...chSet].sort();
   allTopicSuggestions   = [...topicSet].sort();
+  allChannelDetails     = [...detailMap.values()].sort(
+    (a, b) => (a.englishName || a.name).localeCompare(b.englishName || b.name));
 }
 
 function setupAutocomplete(inputEl, acListEl, getSuggestions, onPick, onEnterNoSel) {
@@ -286,6 +302,78 @@ function setupAutocomplete(inputEl, acListEl, getSuggestions, onPick, onEnterNoS
   inputEl.addEventListener('blur', () =>
     setTimeout(() => { acListEl.classList.remove('open'); activeIdx = -1; }, 150));
 }
+// ── Blacklist combobox ─────────────────────────────────────────────────────────────────────
+
+function getBlacklistCandidates() {
+  const watchedNames = new Set(channels.map(c => c.name.toLowerCase()));
+  const blacklistedIds = new Set(blacklistedChannels.map(b => b.id));
+  return allChannelDetails.filter(d =>
+    !blacklistedIds.has(d.id) &&
+    !watchedNames.has((d.englishName || '').toLowerCase()) &&
+    !watchedNames.has((d.name || '').toLowerCase())
+  );
+}
+
+function setupBlacklistAC() {
+  let activeIdx = -1;
+  function getItems() { return [...blacklistACEl.querySelectorAll('li')]; }
+
+  function render() {
+    const q = newBlacklistEl.value.trim().toLowerCase();
+    const filtered = getBlacklistCandidates().filter(d => {
+      const label = (d.englishName || d.name).toLowerCase();
+      return !q || label.includes(q) || (d.org || '').toLowerCase().includes(q);
+    });
+    activeIdx = -1;
+    blacklistACEl.innerHTML = '';
+    if (!filtered.length) { blacklistACEl.classList.remove('open'); return; }
+    filtered.forEach(d => {
+      const li = document.createElement('li');
+      li.textContent = (d.englishName || d.name) + (d.org ? ` [${d.org}]` : '');
+      li.dataset.id  = d.id;
+      li.addEventListener('mousedown', e => {
+        e.preventDefault();
+        addToBlacklistDirectly(d);
+        blacklistACEl.classList.remove('open');
+      });
+      blacklistACEl.appendChild(li);
+    });
+    blacklistACEl.classList.add('open');
+  }
+
+  newBlacklistEl.addEventListener('input', render);
+  newBlacklistEl.addEventListener('focus', render);
+  newBlacklistEl.addEventListener('keydown', e => {
+    const lis = getItems();
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      activeIdx = Math.min(activeIdx + 1, lis.length - 1);
+      lis.forEach((li, i) => li.classList.toggle('active', i === activeIdx));
+      if (lis[activeIdx]) lis[activeIdx].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      activeIdx = Math.max(activeIdx - 1, -1);
+      lis.forEach((li, i) => li.classList.toggle('active', i === activeIdx));
+    } else if (e.key === 'Escape') {
+      blacklistACEl.classList.remove('open'); activeIdx = -1;
+    } else if (e.key === 'Enter' && activeIdx >= 0 && lis[activeIdx]) {
+      e.preventDefault();
+      const id = lis[activeIdx].dataset.id;
+      const d  = allChannelDetails.find(x => x.id === id);
+      if (d) { addToBlacklistDirectly(d); blacklistACEl.classList.remove('open'); }
+    }
+  });
+  newBlacklistEl.addEventListener('blur', () =>
+    setTimeout(() => { blacklistACEl.classList.remove('open'); activeIdx = -1; }, 150));
+}
+
+async function addToBlacklistDirectly(entry) {
+  newBlacklistEl.value = '';
+  blacklistedChannels.push({ id: entry.id, name: entry.name, englishName: entry.englishName, org: entry.org });
+  await chrome.storage.local.set({ blacklistedChannels });
+  renderBlacklist();
+}
+
 // ── Closed channels / Blacklist ─────────────────────────────────────────────────────────────
 
 function renderClosedChannels() {
