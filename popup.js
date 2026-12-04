@@ -84,7 +84,7 @@ function renderList(channels) {
       await chrome.storage.local.set({ watchedChannels: norm });
     });
     mentionsLabel.appendChild(mentionsCheck);
-    mentionsLabel.appendChild(document.createTextNode(' 偵測 mentions'));
+    mentionsLabel.appendChild(document.createTextNode(' 偵測 mentions（聯動提及時也開啟）'));
     dropdown.appendChild(mentionsLabel);
 
     optsBtn.addEventListener('click', (e) => {

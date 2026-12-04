@@ -398,7 +398,7 @@
   <!-- Closed channels / Blacklist -->
   <div class="section">
     <h2>曾被連續手動關閉的頻道</h2>
-    <p class="hint-text" style="margin-bottom:10px;">分頁被手動連續關閉 ≥2 次的頻道記錄於此（已在監控清單內的不會出現）。點擊《🚫 加入黑名單》可使該頻道不再被 topic/關鍵字規則自動開啟。</p>
+    <p class="hint-text" style="margin-bottom:10px;">分頁被手動關閉一次後，該場直播不會再自動開啟；未在監控清單內的頻道會記錄於此。點擊《🚫 加入黑名單》可使該頻道不再被 topic/關鍵字規則自動開啟。</p>
     <div id="closedChannelsList"></div>
     <h2 style="margin-top:18px;">黑名單頻道</h2>
     <p class="hint-text" style="margin-bottom:10px;">以下頻道不會被 topic_id／標題關鍵字規則自動開啟（直接加入監控清單的頻道不受影響）。</p>
@@ -422,7 +422,7 @@
     <div class="field-row">
       <label for="reopenMin">重開視窗時限（分鐘）</label>
       <input type="number" id="reopenMin" min="1" max="60" value="10" />
-      <span class="hint-text">已開播後距今幾分鐘內若分頁被關閉，自動重開</span>
+      <span class="hint-text">直播開始後這段時間內，分頁關閉時可自動重開；超過時限的直播不會再自動開啟</span>
     </div>
   </div>
 

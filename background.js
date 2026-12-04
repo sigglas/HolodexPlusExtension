@@ -6,7 +6,7 @@
 const TICK_ALARM            = 'holodexPlusExtensionTick';
 const OPENED_STREAM_TTL_MS  = 6  * 60 * 60 * 1000;  // 6 hours
 const LAST_STREAMS_TTL_MS   = 2  * 60 * 60 * 1000;  // 2 hours (stale guard)
-const MAX_MANUAL_CLOSES     = 2;                     // stop reopening after this many manual closes
+const MAX_MANUAL_CLOSES     = 1;                     // stop reopening this stream after one manual close
 
 // ── Alarm setup ───────────────────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   }
   if (dirty) await chrome.storage.local.set({ openedStreams });
 
-  // When threshold reached, record channel as blacklist candidate (if not already watched)
+  // When threshold reached, record channel as a blacklist candidate (if not already watched)
   if (hitRec && (hitRec.closeCount ?? 0) >= MAX_MANUAL_CLOSES && hitRec.channelId) {
     const extra = await chrome.storage.local.get(['watchedChannels', 'closedChannels', 'blacklistedChannels']);
     const normWatched = (extra.watchedChannels ?? []).map(ch =>
@@ -117,14 +117,31 @@ async function handleStreams(streams) {
   // Purge entries older than OPENED_STREAM_TTL_MS to prevent unbounded growth
   const purgeBefore = now - OPENED_STREAM_TTL_MS;
   for (const id of Object.keys(openedStreams)) {
-    if ((openedStreams[id].openedAt ?? 0) < purgeBefore) {
+    if ((openedStreams[id].openedAt ?? 0) < purgeBefore
+        && (openedStreams[id].closeCount ?? 0) < MAX_MANUAL_CLOSES) {
       delete openedStreams[id];
       dirty = true;
     }
   }
 
+  const watchedChannelsWithOwnStream = streams
+    .filter((stream) => {
+      const actualStart = stream.start_actual ? new Date(stream.start_actual).getTime() : null;
+      const scheduledStart = stream.start_scheduled ? new Date(stream.start_scheduled).getTime() : null;
+      const isLive = stream.status === 'live' || (actualStart !== null && actualStart <= now);
+      const isOpeningSoon = scheduledStart !== null
+        && scheduledStart >= now
+        && scheduledStart - now <= preStartMs;
+      return (isLive || isOpeningSoon)
+        && watchedChannels.some(entry => matchesChannelEntry(stream.channel, entry));
+    })
+    .map(stream => stream.channel);
+
   for (const stream of streams) {
-    if (!isWatchedStream(stream, watchedChannels, watchedTopics, watchedKeywords, topicKeywordOrg, blacklistedChannels)) continue;
+    if (!isWatchedStream(
+      stream, watchedChannels, watchedTopics, watchedKeywords,
+      topicKeywordOrg, blacklistedChannels, watchedChannelsWithOwnStream,
+    )) continue;
 
     const streamId   = stream.id;
     const watchUrl   = `https://holodex.net/watch/${streamId}`;
@@ -133,16 +150,18 @@ async function handleStreams(streams) {
     const startScheduled = stream.start_scheduled
       ? new Date(stream.start_scheduled).getTime() : null;
     const startActual    = stream.start_actual
-      ? new Date(stream.start_actual).getTime()    : null;
+      ? new Date(stream.start_actual).getTime()
+      : stream.status === 'live' ? now : null;
 
     if (!evaluateShouldOpen(streamId, now, startScheduled, startActual, openedStreams, preStartMs, reopenMs)) {
       continue;
     }
 
     // Skip if a tab with this URL is already open (user may have opened it manually)
-    if (await isTabOpen(watchUrl)) {
+    const existingTab = await findOpenTab(watchUrl);
+    if (existingTab) {
       openedStreams[streamId] = {
-        ...(openedStreams[streamId] ?? {}), channelId, openedAt: now,
+        ...(openedStreams[streamId] ?? {}), channelId, openedAt: now, tabId: existingTab.id,
         channelName: stream.channel?.name || '', channelEnglishName: stream.channel?.english_name || '',
         channelOrg:  stream.channel?.org  || '',
       };
@@ -186,10 +205,10 @@ async function handleStreams(streams) {
  * Returns true if a tab should be opened for this stream right now.
  *
  * Never-opened streams:
- *   Open when (start_scheduled - now) ≤ preStartMs  OR  start_actual has passed.
+ *   Open near a future scheduled start, or while a stream is within the reopen window.
  *
  * Previously-opened streams (tab was closed):
- *   Re-open only if start_actual exists and (now - start_actual) < reopenMs.
+ *   Re-open only if start_actual is in the past and within reopenMs.
  *   If the tab is still open the caller short-circuits before reaching here.
  */
 function evaluateShouldOpen(streamId, now, startScheduled, startActual, openedStreams, preStartMs, reopenMs) {
@@ -197,41 +216,37 @@ function evaluateShouldOpen(streamId, now, startScheduled, startActual, openedSt
 
   if (record) {
     if ((record.closeCount ?? 0) >= MAX_MANUAL_CLOSES) return false;
-    if (!startActual) return false;
-    return (now - startActual) < reopenMs;
+    return startActual !== null
+      && startActual <= now
+      && (now - startActual) < reopenMs;
   }
 
-  if (startScheduled !== null && (startScheduled - now) <= preStartMs) return true;
-  if (startActual    !== null && startActual <= now)                    return true;
+  if (startActual !== null && startActual <= now) {
+    return (now - startActual) < reopenMs;
+  }
+  if (startScheduled !== null && startScheduled >= now
+      && (startScheduled - now) <= preStartMs) return true;
   return false;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function isWatchedStream(stream, watchedChannels, watchedTopics, watchedKeywords, topicKeywordOrg, blacklistedChannels) {
+function isWatchedStream(
+  stream, watchedChannels, watchedTopics, watchedKeywords,
+  topicKeywordOrg, blacklistedChannels, watchedChannelsWithOwnStream,
+) {
   // Match by channel name / english_name / id (each entry is {name, checkMentions})
   if (watchedChannels.length > 0) {
-    const ch      = stream.channel;
-    const name    = (ch?.name         || '').toLowerCase();
-    const engName = (ch?.english_name || '').toLowerCase();
-    const chId    = (ch?.id           || '').toLowerCase();
-    const matchedEntry = watchedChannels.find((entry) => {
-      const wl = entry.name.toLowerCase();
-      return name === wl || engName === wl || chId === wl;
-    });
+    const matchedEntry = watchedChannels.find(entry => matchesChannelEntry(stream.channel, entry));
     if (matchedEntry) return true;
 
     // Match by mentions array — only for channels with checkMentions enabled
     if (Array.isArray(stream.mentions)) {
       const mentionEnabled = watchedChannels.filter(e => e.checkMentions);
       if (mentionEnabled.length > 0 && stream.mentions.some((m) => {
-        const mn  = (m?.name         || '').toLowerCase();
-        const men = (m?.english_name || '').toLowerCase();
-        const mid = (m?.id           || '').toLowerCase();
-        return mentionEnabled.some((entry) => {
-          const wl = entry.name.toLowerCase();
-          return mn === wl || men === wl || mid === wl;
-        });
+        return mentionEnabled.some(entry =>
+          matchesChannelEntry(m, entry)
+          && !watchedChannelsWithOwnStream.some(channel => matchesChannelEntry(channel, entry)));
       })) return true;
     }
   }
@@ -261,7 +276,16 @@ function displayName(channel) {
   return channel?.english_name || channel?.name || 'Unknown';
 }
 
-async function isTabOpen(url) {
+function matchesChannelEntry(channel, entry) {
+  const watchedName = (entry.name || '').toLowerCase();
+  return Boolean(watchedName) && [
+    channel?.name,
+    channel?.english_name,
+    channel?.id,
+  ].some(value => (value || '').toLowerCase() === watchedName);
+}
+
+async function findOpenTab(url) {
   const tabs = await chrome.tabs.query({ url: `${url}*` });
-  return tabs.length > 0;
+  return tabs[0] ?? null;
 }

@@ -116,7 +116,7 @@ function renderTags() {
     mentionsCheck.checked = entry.checkMentions ?? false;
     mentionsCheck.addEventListener('change', () => { entry.checkMentions = mentionsCheck.checked; });
     mentionsLabel.appendChild(mentionsCheck);
-    mentionsLabel.appendChild(document.createTextNode(' 偵測 mentions（被提及時也開啟）'));
+    mentionsLabel.appendChild(document.createTextNode(' 偵測 mentions（自己的直播／即將開播的預定台存在時，不開提及它的聯動台）'));
     dropdown.appendChild(mentionsLabel);
 
     gearBtn.addEventListener('click', (e) => {
